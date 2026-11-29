@@ -1216,6 +1216,22 @@ function formatTime(date) {
         return "--:--";
     }
 
+    // Prayer instants remain absolute UTC instants.
+    // Only their displayed wall-clock time changes in Ship Mode.
+    if (APP.shipMode) {
+        const offsetMinutes = Number(APP.shipUtcOffset) * 60;
+        const shipWallDate = new Date(
+            date.getTime() + offsetMinutes * 60000
+        );
+
+        return shipWallDate.toLocaleTimeString("en-US", {
+            timeZone: "UTC",
+            hour: "2-digit",
+            minute: "2-digit",
+            hour12: Number(APP.timeFormat) === 12
+        });
+    }
+
     return date.toLocaleTimeString("en-US", {
         timeZone: getGpsTimeZone(),
         hour: "2-digit",
@@ -1224,6 +1240,37 @@ function formatTime(date) {
     });
 }
 
+function getDisplayWallClockDate(date = new Date()) {
+    if (APP.shipMode) {
+        return new Date(
+            date.getTime() + Number(APP.shipUtcOffset) * 60 * 60000
+        );
+    }
+    return date;
+}
+
+function getDisplayDateParts(date = new Date()) {
+    const wallDate = getDisplayWallClockDate(date);
+    if (APP.shipMode) {
+        return {
+            year: wallDate.getUTCFullYear(),
+            month: wallDate.getUTCMonth() + 1,
+            day: wallDate.getUTCDate()
+        };
+    }
+    return getZonedDateParts(date, getGpsTimeZone());
+}
+
+function getPrayerDayLabel(prayerInstant) {
+    const today = getDisplayDateParts(new Date());
+    const prayerDay = getDisplayDateParts(prayerInstant);
+
+    return (
+        today.year === prayerDay.year &&
+        today.month === prayerDay.month &&
+        today.day === prayerDay.day
+    ) ? "Today" : "Tomorrow";
+}
 
 /* ================================================
    Ship Date Display
@@ -1233,17 +1280,33 @@ function updateTodayDate() {
 
     if (!ui.todayDate) return;
 
-    ui.todayDate.textContent =
-        new Date().toLocaleDateString(
+    const now = new Date();
+
+    if (APP.shipMode) {
+        const shipDate = getDisplayWallClockDate(now);
+        ui.todayDate.textContent = shipDate.toLocaleDateString(
             "en-US",
             {
-                timeZone: getGpsTimeZone(),
+                timeZone: "UTC",
                 weekday: "long",
                 year: "numeric",
                 month: "long",
                 day: "numeric"
             }
         );
+        return;
+    }
+
+    ui.todayDate.textContent = now.toLocaleDateString(
+        "en-US",
+        {
+            timeZone: getGpsTimeZone(),
+            weekday: "long",
+            year: "numeric",
+            month: "long",
+            day: "numeric"
+        }
+    );
 }
 
 
@@ -1464,7 +1527,7 @@ function findNextPrayer() {
             STATE.nextPrayer = {
                 name: prayer.name,
                 time: prayer.time,
-                dayLabel: "Today"
+                dayLabel: getPrayerDayLabel(prayer.time)
             };
 
             updateNextPrayer();
@@ -1500,7 +1563,7 @@ function findNextPrayer() {
     STATE.nextPrayer = {
         name: "Fajr",
         time: tomorrowFajr,
-        dayLabel: "Tomorrow"
+        dayLabel: getPrayerDayLabel(tomorrowFajr)
     };
 
     updateNextPrayer();
@@ -1609,16 +1672,19 @@ function updateHijriDate() {
 
     if (!ui.hijri) return;
 
+    const now = new Date();
+    const dateToFormat = getDisplayWallClockDate(now);
+
     ui.hijri.textContent =
         new Intl.DateTimeFormat(
             "en-TN-u-ca-islamic",
             {
-                timeZone: getGpsTimeZone(),
+                timeZone: APP.shipMode ? "UTC" : getGpsTimeZone(),
                 day: "numeric",
                 month: "long",
                 year: "numeric"
             }
-        ).format(new Date());
+        ).format(dateToFormat);
 }
 
 
