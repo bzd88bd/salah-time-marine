@@ -134,8 +134,9 @@ window.addEventListener("load", () => {
 });
 
 
+
 /* ================================================
-   Initialize App - Auto Location Control Version 2.0
+   Initialize App - Saved Country Support Version 2.1
 ================================================ */
 
 async function initializeApp() {
@@ -163,6 +164,21 @@ async function initializeApp() {
     const hasLastLocation =
         loadLastKnownLocation();
 
+    /*
+     * Restore country information if missing.
+     * This does not request GPS permission.
+     */
+
+    if (
+        hasLastLocation &&
+        APP.calculationMethod === "AUTO" &&
+        !STATE.country
+    ) {
+
+        await reverseGeocode();
+
+    }
+
     if (hasLastLocation) {
 
         updateLocationInfo();
@@ -176,19 +192,11 @@ async function initializeApp() {
 
     /*
      * Auto Location OFF
-     * Use saved location and skip automatic GPS request.
      */
 
     if (!APP.autoLocation) {
 
-        if (hasLastLocation) {
-
-            updateLocationInfo();
-            calculatePrayerTimes();
-            updateHijriDate();
-            startCountdown();
-
-        } else {
+        if (!hasLastLocation) {
 
             if (ui.location) {
                 ui.location.textContent =
@@ -209,7 +217,6 @@ async function initializeApp() {
 
     /*
      * Auto Location ON
-     * Request fresh GPS location.
      */
 
     try {
@@ -231,10 +238,6 @@ async function initializeApp() {
             "Location initialization error:",
             err
         );
-
-        /*
-         * Fall back to Last Known Location
-         */
 
         if (hasLastLocation) {
 
@@ -474,15 +477,14 @@ async function getCurrentLocation() {
    Last Known Location
 ================================================ */
 
+
 function loadLastKnownLocation() {
 
     const saved =
         localStorage.getItem("lastKnownLocation");
 
     if (!saved) {
-
         return false;
-
     }
 
     try {
@@ -494,9 +496,7 @@ function loadLastKnownLocation() {
             typeof location.latitude !== "number" ||
             typeof location.longitude !== "number"
         ) {
-
             return false;
-
         }
 
         STATE.latitude =
@@ -508,12 +508,15 @@ function loadLastKnownLocation() {
         STATE.timezone =
             location.timezone ||
             Intl.DateTimeFormat()
-            .resolvedOptions()
-            .timeZone;
+                .resolvedOptions()
+                .timeZone;
 
-        STATE.city = "";
+        // Restore previously saved location details
+        STATE.city =
+            location.city || "";
 
-        STATE.country = "";
+        STATE.country =
+            location.country || "";
 
         return true;
 
@@ -607,10 +610,6 @@ function getLastKnownLocationInfo() {
 
 
 /* ================================================
-   Display Last GPS Update
-================================================ */
-
-/* ================================================
    GPS Status Display - Version 2.1
 ================================================ */
 
@@ -674,6 +673,7 @@ function updateLastLocationStatus() {
    Reverse Geocode
 ================================================ */
 
+
 async function reverseGeocode() {
 
     try {
@@ -714,18 +714,10 @@ async function reverseGeocode() {
             address.state ||
             "";
 
-        /*
-         * Marine fallback
-         * If no city/area is returned by Nominatim,
-         * use offshore location instead of Unknown Location.
-         */
-
         if (!STATE.city) {
 
             if (data.name) {
-
                 STATE.city = data.name;
-
             }
             else if (data.display_name) {
 
@@ -733,12 +725,29 @@ async function reverseGeocode() {
                     data.display_name.split(",")[0].trim();
 
                 if (firstPart) {
-
                     STATE.city = firstPart;
-
                 }
 
             }
+
+        }
+
+        // Save country and city for future offline startup
+        const saved =
+            localStorage.getItem("lastKnownLocation");
+
+        if (saved) {
+
+            const location =
+                JSON.parse(saved);
+
+            location.city = STATE.city;
+            location.country = STATE.country;
+
+            localStorage.setItem(
+                "lastKnownLocation",
+                JSON.stringify(location)
+            );
 
         }
 
@@ -751,12 +760,13 @@ async function reverseGeocode() {
             error
         );
 
-        STATE.country = "";
-        STATE.city = "";
+        // Keep previously saved country/city if lookup fails.
 
     }
 
 }
+
+
 /* ================================================
    Update Location
 ================================================ */
