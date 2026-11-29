@@ -916,16 +916,20 @@ function updateCalculationInfo() {
    Date & Time Format
 ================================================ */
 
+/* ================================================
+   Date & Time Format - Version 1.6
+================================================ */
+
 function formatTime(date) {
 
-    return date.toLocaleTimeString([], {
+    if (!(date instanceof Date) || isNaN(date.getTime())) {
+        return "--:--";
+    }
 
+    return date.toLocaleTimeString("en-US", {
         hour: "2-digit",
-
         minute: "2-digit",
-
-        hour12: false
-
+        hour12: Number(APP.timeFormat) === 12
     });
 
 }
@@ -948,54 +952,49 @@ function updateTodayDate() {
         );
 
 }
+/* ================================================
+   Ship Local Time - Version 1.6
+================================================ */
+
 function updateShipTime() {
 
     const now = new Date();
 
-
     if (ui.localTime) {
 
         ui.localTime.textContent =
-            now.toLocaleTimeString([], {
-
+            now.toLocaleTimeString("en-US", {
                 hour: "2-digit",
                 minute: "2-digit",
                 second: "2-digit",
-                hour12: false
-
+                hour12: Number(APP.timeFormat) === 12
             });
 
     }
-
 
     if (ui.timeZone) {
 
         const tz =
             STATE.timezone ||
             Intl.DateTimeFormat()
-            .resolvedOptions()
-            .timeZone;
-
+                .resolvedOptions()
+                .timeZone;
 
         const offset =
             -now.getTimezoneOffset();
 
-
         const sign =
             offset >= 0 ? "+" : "-";
-
 
         const hours =
             String(
                 Math.floor(Math.abs(offset) / 60)
-            ).padStart(2,"0");
-
+            ).padStart(2, "0");
 
         const minutes =
             String(
                 Math.abs(offset) % 60
-            ).padStart(2,"0");
-
+            ).padStart(2, "0");
 
         ui.timeZone.textContent =
             `${tz} (UTC${sign}${hours}:${minutes})`;
