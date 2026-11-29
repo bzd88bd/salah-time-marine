@@ -133,33 +133,27 @@ window.addEventListener("load", () => {
 
 });
 
+
 /* ================================================
-   Initialize App - GPS Reliability Version 1.9
+   Initialize App - Auto Location Control Version 2.0
 ================================================ */
 
 async function initializeApp() {
 
     if (typeof adhan === "undefined") {
-
         alert("Adhan.js failed to load.");
-
         return;
-
     }
 
     loadSettings();
 
     updateTodayDate();
-
     updateShipTime();
 
     setInterval(updateShipTime, 1000);
 
     if (ui.asrMethod) {
-
-        ui.asrMethod.textContent =
-            APP.asrMethod;
-
+        ui.asrMethod.textContent = APP.asrMethod;
     }
 
     /*
@@ -172,19 +166,50 @@ async function initializeApp() {
     if (hasLastLocation) {
 
         updateLocationInfo();
-
         updateGPSStatus();
 
         calculatePrayerTimes();
-
         updateHijriDate();
-
         startCountdown();
 
     }
 
     /*
-     * Try to Get Fresh GPS Location
+     * Auto Location OFF
+     * Use saved location and skip automatic GPS request.
+     */
+
+    if (!APP.autoLocation) {
+
+        if (hasLastLocation) {
+
+            updateLocationInfo();
+            calculatePrayerTimes();
+            updateHijriDate();
+            startCountdown();
+
+        } else {
+
+            if (ui.location) {
+                ui.location.textContent =
+                    "Location unavailable";
+            }
+
+            if (ui.position) {
+                ui.position.textContent = "--";
+            }
+
+        }
+
+        updateGPSStatus();
+        updateLastLocationStatus();
+
+        return;
+    }
+
+    /*
+     * Auto Location ON
+     * Request fresh GPS location.
      */
 
     try {
@@ -192,11 +217,8 @@ async function initializeApp() {
         await getCurrentLocation();
 
         updateLocationInfo();
-
         calculatePrayerTimes();
-
         updateHijriDate();
-
         startCountdown();
 
         updateLastLocationStatus();
@@ -211,42 +233,31 @@ async function initializeApp() {
         );
 
         /*
-         * Use Last Known Location
+         * Fall back to Last Known Location
          */
 
         if (hasLastLocation) {
 
             updateLocationInfo();
-
             calculatePrayerTimes();
-
             updateHijriDate();
-
             startCountdown();
 
-            updateLastLocationStatus();
-
-        }
-
-        else {
+        } else {
 
             if (ui.location) {
-
                 ui.location.textContent =
                     "Location unavailable";
-
             }
 
             if (ui.position) {
-
-                ui.position.textContent =
-                    "--";
-
+                ui.position.textContent = "--";
             }
 
-            updateLastLocationStatus();
-
         }
+
+        updateGPSStatus();
+        updateLastLocationStatus();
 
     }
 
