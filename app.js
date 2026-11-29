@@ -16,6 +16,8 @@ const APP = {
     timeFormat: 24,
 
     autoLocation: true,
+   
+   shipUtcOffset: 0,
 
     shipMode: false,
 
@@ -895,20 +897,18 @@ function createCalculationParameters() {
    Prayer Times
 ================================================ */
 
+
 function calculatePrayerTimes() {
 
-    const coordinates =
-        new adhan.Coordinates(
-            STATE.latitude,
-            STATE.longitude
-        );
+    if (
+        STATE.latitude === null ||
+        STATE.longitude === null
+    ) {
+        return;
+    }
 
     STATE.prayerTimes =
-        new adhan.PrayerTimes(
-            coordinates,
-            new Date(),
-            createCalculationParameters()
-        );
+        calculatePrayerTimesForDate(0);
 
     applyPrayerAdjustments();
 
@@ -919,6 +919,7 @@ function calculatePrayerTimes() {
     updateCalculationInfo();
 
 }
+
 function updateCalculationInfo() {
 
     ui.calculation.textContent =
@@ -941,13 +942,205 @@ function updateCalculationInfo() {
    Date & Time Format - Version 1.6
 ================================================ */
 
+
+/* ================================================
+   Ship Timezone Engine
+   Manual UTC Offset Support
+================================================ */
+
+function getEffectiveUtcOffsetMinutes(now = new Date()) {
+
+    if (APP.shipMode) {
+
+        const offset = Number(APP.shipUtcOffset);
+
+        if (Number.isFinite(offset)) {
+            return offset * 60;
+        }
+
+    }
+
+    return -now.getTimezoneOffset();
+
+}
+
+
+/*
+ * Returns current wall-clock date in selected
+ * ship timezone, represented as a shifted Date.
+ */
+
+function getShipWallClockDate(now = new Date()) {
+
+    const offset =
+        getEffectiveUtcOffsetMinutes(now);
+
+    return new Date(
+        now.getTime() + offset * 60000
+    );
+
+}
+
+
+/*
+ * Returns the Adhan calculation date at local noon.
+ * Noon avoids accidental date rollover caused by
+ * differences between device and ship timezone.
+ */
+
+function getPrayerCalculationDate(dayOffset = 0) {
+
+    const wallDate = getShipWallClockDate();
+
+    const year = wallDate.getUTCFullYear();
+    const month = wallDate.getUTCMonth();
+
+    const day =
+        wallDate.getUTCDate() + dayOffset;
+
+    return new Date(
+        year,
+        month,
+        day,
+        12,
+        0,
+        0,
+        0
+    );
+
+}
+
+
+/*
+ * Adhan returns Date objects using the device's
+ * local timezone. Convert those timestamps to the
+ * correct real-world instants for the selected
+ * ship UTC offset.
+ */
+
+function convertPrayerTimesToShipInstants(
+    prayerTimes,
+    calculationDate
+) {
+
+    if (!prayerTimes) return prayerTimes;
+
+    const deviceOffsetMinutes =
+        -calculationDate.getTimezoneOffset();
+
+    const shipOffsetMinutes =
+        getEffectiveUtcOffsetMinutes();
+
+    const correctionMinutes =
+        deviceOffsetMinutes - shipOffsetMinutes;
+
+    const prayerKeys = [
+        "fajr",
+        "sunrise",
+        "dhuhr",
+        "asr",
+        "sunset",
+        "maghrib",
+        "isha",
+        "imsak",
+        "midnight"
+    ];
+
+    prayerKeys.forEach(key => {
+
+        const value = prayerTimes[key];
+
+        if (
+            value instanceof Date &&
+            !isNaN(value.getTime())
+        ) {
+
+            prayerTimes[key] = new Date(
+                value.getTime() +
+                correctionMinutes * 60000
+            );
+
+        }
+
+    });
+
+    return prayerTimes;
+
+}
+
+
+/*
+ * Calculate prayer times for the selected
+ * ship calendar date.
+ */
+
+function calculatePrayerTimesForDate(dayOffset = 0) {
+
+    const coordinates =
+        new adhan.Coordinates(
+            STATE.latitude,
+            STATE.longitude
+        );
+
+    const calculationDate =
+        getPrayerCalculationDate(dayOffset);
+
+    const prayerTimes =
+        new adhan.PrayerTimes(
+            coordinates,
+            calculationDate,
+            createCalculationParameters()
+        );
+
+    return convertPrayerTimesToShipInstants(
+        prayerTimes,
+        calculationDate
+    );
+
+}
+
+
+/* ================================================
+   Time Formatting
+================================================ */
+
 function formatTime(date) {
 
-    if (!(date instanceof Date) || isNaN(date.getTime())) {
+    if (
+        !(date instanceof Date) ||
+        isNaN(date.getTime())
+    ) {
         return "--:--";
     }
 
-    return date.toLocaleTimeString("en-US", {
+    /*
+     * Normal Mode:
+     * Use device local time.
+     */
+
+    if (!APP.shipMode) {
+
+        return date.toLocaleTimeString("en-US", {
+            hour: "2-digit",
+            minute: "2-digit",
+            hour12: Number(APP.timeFormat) === 12
+        });
+
+    }
+
+    /*
+     * Ship Mode:
+     * Shift the actual instant by the manual
+     * UTC offset, then format using UTC fields.
+     */
+
+    const shipDate = new Date(
+        date.getTime() +
+        getEffectiveUtcOffsetMinutes() * 60000
+    );
+
+    return shipDate.toLocaleTimeString("en-US", {
+        timeZone: "UTC",
         hour: "2-digit",
         minute: "2-digit",
         hour12: Number(APP.timeFormat) === 12
@@ -956,23 +1149,140 @@ function formatTime(date) {
 }
 
 
+/* ================================================
+   Ship Date Display
+================================================ */
+
 function updateTodayDate() {
 
     if (!ui.todayDate) return;
 
-    ui.todayDate.textContent =
+    const now = new Date();
 
-        new Date().toLocaleDateString(
-            "en-US",
-            {
-                weekday:"long",
-                year:"numeric",
-                month:"long",
-                day:"numeric"
-            }
-        );
+    const options = {
+        weekday: "long",
+        year: "numeric",
+        month: "long",
+        day: "numeric"
+    };
+
+    if (APP.shipMode) {
+
+        const shipDate =
+            getShipWallClockDate(now);
+
+        ui.todayDate.textContent =
+            shipDate.toLocaleDateString(
+                "en-US",
+                {
+                    ...options,
+                    timeZone: "UTC"
+                }
+            );
+
+    } else {
+
+        ui.todayDate.textContent =
+            now.toLocaleDateString(
+                "en-US",
+                options
+            );
+
+    }
 
 }
+
+
+/* ================================================
+   Ship Local Time
+================================================ */
+
+function updateShipTime() {
+
+    const now = new Date();
+
+    const offsetMinutes =
+        getEffectiveUtcOffsetMinutes(now);
+
+    const sign =
+        offsetMinutes >= 0 ? "+" : "-";
+
+    const hours =
+        String(
+            Math.floor(
+                Math.abs(offsetMinutes) / 60
+            )
+        ).padStart(2, "0");
+
+    const minutes =
+        String(
+            Math.abs(offsetMinutes) % 60
+        ).padStart(2, "0");
+
+    if (ui.localTime) {
+
+        if (APP.shipMode) {
+
+            const shipDate =
+                getShipWallClockDate(now);
+
+            ui.localTime.textContent =
+                shipDate.toLocaleTimeString(
+                    "en-US",
+                    {
+                        timeZone: "UTC",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                        second: "2-digit",
+                        hour12:
+                            Number(APP.timeFormat) === 12
+                    }
+                );
+
+        } else {
+
+            ui.localTime.textContent =
+                now.toLocaleTimeString(
+                    "en-US",
+                    {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                        second: "2-digit",
+                        hour12:
+                            Number(APP.timeFormat) === 12
+                    }
+                );
+
+        }
+
+    }
+
+    if (ui.timeZone) {
+
+        if (APP.shipMode) {
+
+            ui.timeZone.textContent =
+                `Manual UTC${sign}${hours}:${minutes}`;
+
+        } else {
+
+            const timezone =
+                STATE.timezone ||
+                Intl.DateTimeFormat()
+                    .resolvedOptions()
+                    .timeZone;
+
+            ui.timeZone.textContent =
+                `${timezone} (UTC${sign}${hours}:${minutes})`;
+
+        }
+
+    }
+
+    updateTodayDate();
+
+}
+
 /* ================================================
    Ship Local Time - Version 1.6
 ================================================ */
@@ -1141,7 +1451,9 @@ function updatePrayerTable() {
    Next Prayer - Version 2.5
 ================================================ */
 
+
 function findNextPrayer() {
+
     if (!STATE.prayerTimes) return;
 
     const now = new Date();
@@ -1156,9 +1468,10 @@ function findNextPrayer() {
         { name: "Isha", time: times.isha }
     ];
 
-    // Find the next prayer for today
     for (const prayer of prayers) {
+
         if (prayer.time > now) {
+
             STATE.nextPrayer = {
                 name: prayer.name,
                 time: prayer.time,
@@ -1167,34 +1480,32 @@ function findNextPrayer() {
 
             updateNextPrayer();
             updateCountdown();
+
             return;
+
         }
+
     }
 
-    // All today's prayers have passed.
-    // Calculate tomorrow's Fajr.
-    const tomorrow = new Date();
-    tomorrow.setDate(tomorrow.getDate() + 1);
+    /*
+     * All today's prayers have passed.
+     * Calculate tomorrow's Fajr using ship date.
+     */
 
-    const coordinates = new adhan.Coordinates(
-        STATE.latitude,
-        STATE.longitude
-    );
+    const tomorrowTimes =
+        calculatePrayerTimesForDate(1);
 
-    const tomorrowPrayerTimes = new adhan.PrayerTimes(
-        coordinates,
-        tomorrow,
-        createCalculationParameters()
-    );
+    let tomorrowFajr =
+        new Date(tomorrowTimes.fajr);
 
-    let tomorrowFajr = new Date(tomorrowPrayerTimes.fajr);
-
-    const fajrAdjustment = Number(
-        APP.prayerAdjustment?.fajr || 0
-    );
+    const fajrAdjustment =
+        Number(
+            APP.prayerAdjustment?.fajr || 0
+        );
 
     tomorrowFajr = new Date(
-        tomorrowFajr.getTime() + fajrAdjustment * 60000
+        tomorrowFajr.getTime() +
+        fajrAdjustment * 60000
     );
 
     STATE.nextPrayer = {
@@ -1205,7 +1516,9 @@ function findNextPrayer() {
 
     updateNextPrayer();
     updateCountdown();
+
 }
+
 /* ================================================
    Update Next Prayer Card
    Version 2.4
@@ -1302,24 +1615,46 @@ function startCountdown() {
    Hijri Date
 ================================================ */
 
+
 function updateHijriDate() {
 
     if (!ui.hijri) return;
 
+    const now = new Date();
 
-    const hijri =
+    let hijriDate;
 
-        new Intl.DateTimeFormat(
-            "en-TN-u-ca-islamic",
-            {
-                day:"numeric",
-                month:"long",
-                year:"numeric"
-            }
-        ).format(new Date());
+    if (APP.shipMode) {
 
+        const shipDate =
+            getShipWallClockDate(now);
 
-    ui.hijri.textContent = hijri;
+        hijriDate =
+            new Intl.DateTimeFormat(
+                "en-TN-u-ca-islamic",
+                {
+                    timeZone: "UTC",
+                    day: "numeric",
+                    month: "long",
+                    year: "numeric"
+                }
+            ).format(shipDate);
+
+    } else {
+
+        hijriDate =
+            new Intl.DateTimeFormat(
+                "en-TN-u-ca-islamic",
+                {
+                    day: "numeric",
+                    month: "long",
+                    year: "numeric"
+                }
+            ).format(now);
+
+    }
+
+    ui.hijri.textContent = hijriDate;
 
 }
 
@@ -1442,6 +1777,26 @@ const timeFormatSelect =
 const autoLocationToggle =
     document.getElementById("autoLocationToggle");
 
+const shipModeToggle =
+    document.getElementById("shipModeToggle");
+
+const shipUtcOffsetInput =
+    document.getElementById("shipUtcOffset");
+
+/* ================================================
+   Ship Mode Toggle Control
+================================================ */
+
+if (shipModeToggle && shipUtcOffsetInput) {
+
+    shipModeToggle.addEventListener("change", () => {
+
+        shipUtcOffsetInput.disabled =
+            !shipModeToggle.checked;
+
+    });
+
+}
 
 /* ================================================
    Open Settings
@@ -1494,6 +1849,7 @@ if (closeSettingsButton) {
    Load APP Settings into UI
 ================================================ */
 
+
 function loadSettingsIntoUI() {
 
     if (calculationSelect) {
@@ -1516,9 +1872,23 @@ function loadSettingsIntoUI() {
             APP.autoLocation;
     }
 
+    if (shipModeToggle) {
+        shipModeToggle.checked =
+            Boolean(APP.shipMode);
+    }
+
+    if (shipUtcOffsetInput) {
+        shipUtcOffsetInput.value =
+            String(Number(APP.shipUtcOffset || 0));
+
+        shipUtcOffsetInput.disabled =
+            !APP.shipMode;
+    }
+
     loadAdjustmentSettings();
 
 }
+
 
 
 /* ================================================
@@ -1570,6 +1940,7 @@ function closeSettingsPanel() {
    Version 1.3 - Settings Save
 ================================================ */
 
+
 function saveSettingsPanel() {
 
     /* Calculation Method */
@@ -1616,7 +1987,50 @@ function saveSettingsPanel() {
     }
 
 
-    /* Save to localStorage */
+    /* Ship Mode */
+
+    const shipMode =
+        document.getElementById("shipModeToggle");
+
+    if (shipMode) {
+        APP.shipMode =
+            shipMode.checked;
+    }
+
+
+    /* Manual UTC Offset */
+
+    const shipOffset =
+        document.getElementById("shipUtcOffset");
+
+    if (shipOffset) {
+
+        const offset =
+            Number(shipOffset.value);
+
+        if (
+            !Number.isFinite(offset) ||
+            offset < -12 ||
+            offset > 14 ||
+            Math.round(offset * 4) !== offset * 4
+        ) {
+
+            alert(
+                "Invalid UTC offset. " +
+                "Enter a value from -12 to +14 " +
+                "in 15-minute increments."
+            );
+
+            return;
+
+        }
+
+        APP.shipUtcOffset = offset;
+
+    }
+
+
+    /* Save Settings */
 
     localStorage.setItem(
         "salahTimeSettings",
@@ -1624,17 +2038,15 @@ function saveSettingsPanel() {
     );
 
 
-    /* Update visible Asr method */
+    /* Update Visible Asr Method */
 
     if (ui.asrMethod) {
-
         ui.asrMethod.textContent =
             APP.asrMethod;
-
     }
 
 
-    /* Recalculate prayer times */
+    /* Recalculate and Refresh */
 
     if (
         STATE.latitude !== null &&
@@ -1642,13 +2054,20 @@ function saveSettingsPanel() {
     ) {
 
         calculatePrayerTimes();
-       updateQiblaBearing();
+
+        updateQiblaBearing();
 
         updateHijriDate();
 
         updateShipTime();
 
         startCountdown();
+
+    } else {
+
+        updateShipTime();
+
+        updateHijriDate();
 
     }
 
@@ -1659,9 +2078,7 @@ function saveSettingsPanel() {
         document.getElementById("settingsPanel");
 
     if (panel) {
-
         panel.classList.remove("active");
-
     }
 
 
