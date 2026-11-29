@@ -1283,56 +1283,6 @@ function updateShipTime() {
 
 }
 
-/* ================================================
-   Ship Local Time - Version 1.6
-================================================ */
-
-function updateShipTime() {
-
-    const now = new Date();
-
-    if (ui.localTime) {
-
-        ui.localTime.textContent =
-            now.toLocaleTimeString("en-US", {
-                hour: "2-digit",
-                minute: "2-digit",
-                second: "2-digit",
-                hour12: Number(APP.timeFormat) === 12
-            });
-
-    }
-
-    if (ui.timeZone) {
-
-        const tz =
-            STATE.timezone ||
-            Intl.DateTimeFormat()
-                .resolvedOptions()
-                .timeZone;
-
-        const offset =
-            -now.getTimezoneOffset();
-
-        const sign =
-            offset >= 0 ? "+" : "-";
-
-        const hours =
-            String(
-                Math.floor(Math.abs(offset) / 60)
-            ).padStart(2, "0");
-
-        const minutes =
-            String(
-                Math.abs(offset) % 60
-            ).padStart(2, "0");
-
-        ui.timeZone.textContent =
-            `${tz} (UTC${sign}${hours}:${minutes})`;
-
-    }
-
-}
 
 /* ================================================
    Prayer Table
