@@ -392,10 +392,20 @@ async function getCurrentLocation() {
         STATE.latitude = latitude;
         STATE.longitude = longitude;
 
-        STATE.timezone =
-            Intl.DateTimeFormat()
-                .resolvedOptions()
-                .timeZone;
+        // Resolve the timezone from the actual GPS coordinates.
+        // tzlookup is provided by the locally cached offline database.
+        if (typeof tzlookup === "function") {
+            STATE.timezone = tzlookup(latitude, longitude);
+        } else {
+            STATE.timezone =
+                Intl.DateTimeFormat()
+                    .resolvedOptions()
+                    .timeZone;
+
+            console.warn(
+                "Offline timezone database is not loaded; using device timezone."
+            );
+        }
 
         STATE.gpsLastSuccess = true;
         STATE.gpsLastError = null;
@@ -507,11 +517,25 @@ function loadLastKnownLocation() {
         STATE.longitude =
             location.longitude;
 
+        // Always resolve saved coordinates again with the offline
+        // database. Older app versions may have saved the phone's
+        // timezone here instead of the GPS location's timezone.
         STATE.timezone =
-            location.timezone ||
-            Intl.DateTimeFormat()
-                .resolvedOptions()
-                .timeZone;
+            typeof tzlookup === "function"
+                ? tzlookup(location.latitude, location.longitude)
+                : (
+                    location.timezone ||
+                    Intl.DateTimeFormat()
+                        .resolvedOptions()
+                        .timeZone
+                );
+
+        // Refresh the cached timezone for the next offline startup.
+        location.timezone = STATE.timezone;
+        localStorage.setItem(
+            "lastKnownLocation",
+            JSON.stringify(location)
+        );
 
         // Restore previously saved location details
         STATE.city =
@@ -948,20 +972,126 @@ function updateCalculationInfo() {
    Manual UTC Offset Support
 ================================================ */
 
+
+/*
+ * GPS timezone helpers.
+ * tzlookup() is supplied by the offline tz-lookup.js file.
+ */
+
+function getGpsTimeZone() {
+    return STATE.timezone ||
+        Intl.DateTimeFormat().resolvedOptions().timeZone;
+}
+
+function getZonedDateParts(date, timeZone = getGpsTimeZone()) {
+    const parts = new Intl.DateTimeFormat("en-GB", {
+        timeZone,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit"
+    }).formatToParts(date);
+
+    const values = {};
+    parts.forEach(part => {
+        if (part.type !== "literal") {
+            values[part.type] = Number(part.value);
+        }
+    });
+
+    return {
+        year: values.year,
+        month: values.month,
+        day: values.day
+    };
+}
+
+function getTimeZoneOffsetMinutes(
+    date = new Date(),
+    timeZone = getGpsTimeZone()
+) {
+    const parts = new Intl.DateTimeFormat("en-GB", {
+        timeZone,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hourCycle: "h23"
+    }).formatToParts(date);
+
+    const values = {};
+    parts.forEach(part => {
+        if (part.type !== "literal") {
+            values[part.type] = Number(part.value);
+        }
+    });
+
+    const zonedAsUtc = Date.UTC(
+        values.year,
+        values.month - 1,
+        values.day,
+        values.hour,
+        values.minute,
+        values.second
+    );
+
+    return Math.round(
+        (zonedAsUtc - date.getTime()) / 60000
+    );
+}
+
+/*
+ * Convert a wall-clock date produced by Adhan.js into
+ * the real UTC instant for the GPS location's IANA timezone.
+ */
+function gpsWallTimeToUtc(date, timeZone = getGpsTimeZone()) {
+    if (!(date instanceof Date) || isNaN(date.getTime())) {
+        return date;
+    }
+
+    const wallUtc = Date.UTC(
+        date.getFullYear(),
+        date.getMonth(),
+        date.getDate(),
+        date.getHours(),
+        date.getMinutes(),
+        date.getSeconds(),
+        date.getMilliseconds()
+    );
+
+    let utcGuess = wallUtc;
+
+    // Iterate to account for the timezone offset and DST.
+    for (let i = 0; i < 4; i++) {
+        const offset = getTimeZoneOffsetMinutes(
+            new Date(utcGuess),
+            timeZone
+        );
+
+        const nextGuess = wallUtc - offset * 60000;
+
+        if (nextGuess === utcGuess) break;
+        utcGuess = nextGuess;
+    }
+
+    return new Date(utcGuess);
+}
+
 function getEffectiveUtcOffsetMinutes(now = new Date()) {
 
     if (APP.shipMode) {
-
         const offset = Number(APP.shipUtcOffset);
-
         if (Number.isFinite(offset)) {
             return offset * 60;
         }
-
     }
 
-    return -now.getTimezoneOffset();
+    const timezone =
+        STATE.timezone ||
+        Intl.DateTimeFormat().resolvedOptions().timeZone;
 
+    return getTimeZoneOffsetMinutes(now, timezone);
 }
 
 
@@ -990,24 +1120,20 @@ function getShipWallClockDate(now = new Date()) {
 
 function getPrayerCalculationDate(dayOffset = 0) {
 
-    const wallDate = getShipWallClockDate();
+    const now = new Date();
+    const gpsDate = getZonedDateParts(now, getGpsTimeZone());
 
-    const year = wallDate.getUTCFullYear();
-    const month = wallDate.getUTCMonth();
-
-    const day =
-        wallDate.getUTCDate() + dayOffset;
-
+    // Adhan.js reads the Date's local calendar fields.
+    // Noon avoids DST/date-boundary edge cases.
     return new Date(
-        year,
-        month,
-        day,
+        gpsDate.year,
+        gpsDate.month - 1,
+        gpsDate.day + dayOffset,
         12,
         0,
         0,
         0
     );
-
 }
 
 
@@ -1018,21 +1144,9 @@ function getPrayerCalculationDate(dayOffset = 0) {
  * ship UTC offset.
  */
 
-function convertPrayerTimesToShipInstants(
-    prayerTimes,
-    calculationDate
-) {
+function convertPrayerTimesToGpsInstants(prayerTimes) {
 
     if (!prayerTimes) return prayerTimes;
-
-    const deviceOffsetMinutes =
-        -calculationDate.getTimezoneOffset();
-
-    const shipOffsetMinutes =
-        getEffectiveUtcOffsetMinutes();
-
-    const correctionMinutes =
-        deviceOffsetMinutes - shipOffsetMinutes;
 
     const prayerKeys = [
         "fajr",
@@ -1047,31 +1161,24 @@ function convertPrayerTimesToShipInstants(
     ];
 
     prayerKeys.forEach(key => {
-
         const value = prayerTimes[key];
 
         if (
             value instanceof Date &&
             !isNaN(value.getTime())
         ) {
-
-            prayerTimes[key] = new Date(
-                value.getTime() +
-                correctionMinutes * 60000
-            );
-
+            prayerTimes[key] =
+                gpsWallTimeToUtc(value, getGpsTimeZone());
         }
-
     });
 
     return prayerTimes;
-
 }
 
 
 /*
- * Calculate prayer times for the selected
- * ship calendar date.
+ * Calculate prayer times for the GPS location's
+ * local calendar date.
  */
 
 function calculatePrayerTimesForDate(dayOffset = 0) {
@@ -1092,11 +1199,7 @@ function calculatePrayerTimesForDate(dayOffset = 0) {
             createCalculationParameters()
         );
 
-    return convertPrayerTimesToShipInstants(
-        prayerTimes,
-        calculationDate
-    );
-
+    return convertPrayerTimesToGpsInstants(prayerTimes);
 }
 
 
@@ -1113,39 +1216,12 @@ function formatTime(date) {
         return "--:--";
     }
 
-    /*
-     * Normal Mode:
-     * Use device local time.
-     */
-
-    if (!APP.shipMode) {
-
-        return date.toLocaleTimeString("en-US", {
-            hour: "2-digit",
-            minute: "2-digit",
-            hour12: Number(APP.timeFormat) === 12
-        });
-
-    }
-
-    /*
-     * Ship Mode:
-     * Shift the actual instant by the manual
-     * UTC offset, then format using UTC fields.
-     */
-
-    const shipDate = new Date(
-        date.getTime() +
-        getEffectiveUtcOffsetMinutes() * 60000
-    );
-
-    return shipDate.toLocaleTimeString("en-US", {
-        timeZone: "UTC",
+    return date.toLocaleTimeString("en-US", {
+        timeZone: getGpsTimeZone(),
         hour: "2-digit",
         minute: "2-digit",
         hour12: Number(APP.timeFormat) === 12
     });
-
 }
 
 
@@ -1157,39 +1233,17 @@ function updateTodayDate() {
 
     if (!ui.todayDate) return;
 
-    const now = new Date();
-
-    const options = {
-        weekday: "long",
-        year: "numeric",
-        month: "long",
-        day: "numeric"
-    };
-
-    if (APP.shipMode) {
-
-        const shipDate =
-            getShipWallClockDate(now);
-
-        ui.todayDate.textContent =
-            shipDate.toLocaleDateString(
-                "en-US",
-                {
-                    ...options,
-                    timeZone: "UTC"
-                }
-            );
-
-    } else {
-
-        ui.todayDate.textContent =
-            now.toLocaleDateString(
-                "en-US",
-                options
-            );
-
-    }
-
+    ui.todayDate.textContent =
+        new Date().toLocaleDateString(
+            "en-US",
+            {
+                timeZone: getGpsTimeZone(),
+                weekday: "long",
+                year: "numeric",
+                month: "long",
+                day: "numeric"
+            }
+        );
 }
 
 
@@ -1201,30 +1255,30 @@ function updateShipTime() {
 
     const now = new Date();
 
-    const offsetMinutes =
-        getEffectiveUtcOffsetMinutes(now);
+    const displayOffsetMinutes = APP.shipMode
+        ? Number(APP.shipUtcOffset) * 60
+        : getTimeZoneOffsetMinutes(now, getGpsTimeZone());
 
     const sign =
-        offsetMinutes >= 0 ? "+" : "-";
+        displayOffsetMinutes >= 0 ? "+" : "-";
 
     const hours =
         String(
-            Math.floor(
-                Math.abs(offsetMinutes) / 60
-            )
+            Math.floor(Math.abs(displayOffsetMinutes) / 60)
         ).padStart(2, "0");
 
     const minutes =
         String(
-            Math.abs(offsetMinutes) % 60
+            Math.abs(displayOffsetMinutes) % 60
         ).padStart(2, "0");
 
     if (ui.localTime) {
 
         if (APP.shipMode) {
 
-            const shipDate =
-                getShipWallClockDate(now);
+            const shipDate = new Date(
+                now.getTime() + displayOffsetMinutes * 60000
+            );
 
             ui.localTime.textContent =
                 shipDate.toLocaleTimeString(
@@ -1234,8 +1288,7 @@ function updateShipTime() {
                         hour: "2-digit",
                         minute: "2-digit",
                         second: "2-digit",
-                        hour12:
-                            Number(APP.timeFormat) === 12
+                        hour12: Number(APP.timeFormat) === 12
                     }
                 );
 
@@ -1245,42 +1298,28 @@ function updateShipTime() {
                 now.toLocaleTimeString(
                     "en-US",
                     {
+                        timeZone: getGpsTimeZone(),
                         hour: "2-digit",
                         minute: "2-digit",
                         second: "2-digit",
-                        hour12:
-                            Number(APP.timeFormat) === 12
+                        hour12: Number(APP.timeFormat) === 12
                     }
                 );
-
         }
-
     }
 
     if (ui.timeZone) {
 
         if (APP.shipMode) {
-
             ui.timeZone.textContent =
                 `Manual UTC${sign}${hours}:${minutes}`;
-
         } else {
-
-            const timezone =
-                STATE.timezone ||
-                Intl.DateTimeFormat()
-                    .resolvedOptions()
-                    .timeZone;
-
             ui.timeZone.textContent =
-                `${timezone} (UTC${sign}${hours}:${minutes})`;
-
+                `${getGpsTimeZone()} (UTC${sign}${hours}:${minutes})`;
         }
-
     }
 
     updateTodayDate();
-
 }
 
 
@@ -1439,7 +1478,7 @@ function findNextPrayer() {
 
     /*
      * All today's prayers have passed.
-     * Calculate tomorrow's Fajr using ship date.
+     * Calculate tomorrow's Fajr using GPS local date.
      */
 
     const tomorrowTimes =
@@ -1570,42 +1609,16 @@ function updateHijriDate() {
 
     if (!ui.hijri) return;
 
-    const now = new Date();
-
-    let hijriDate;
-
-    if (APP.shipMode) {
-
-        const shipDate =
-            getShipWallClockDate(now);
-
-        hijriDate =
-            new Intl.DateTimeFormat(
-                "en-TN-u-ca-islamic",
-                {
-                    timeZone: "UTC",
-                    day: "numeric",
-                    month: "long",
-                    year: "numeric"
-                }
-            ).format(shipDate);
-
-    } else {
-
-        hijriDate =
-            new Intl.DateTimeFormat(
-                "en-TN-u-ca-islamic",
-                {
-                    day: "numeric",
-                    month: "long",
-                    year: "numeric"
-                }
-            ).format(now);
-
-    }
-
-    ui.hijri.textContent = hijriDate;
-
+    ui.hijri.textContent =
+        new Intl.DateTimeFormat(
+            "en-TN-u-ca-islamic",
+            {
+                timeZone: getGpsTimeZone(),
+                day: "numeric",
+                month: "long",
+                year: "numeric"
+            }
+        ).format(new Date());
 }
 
 
@@ -2787,7 +2800,6 @@ if ("serviceWorker" in navigator) {
     });
 
 }
-
 
 
 
